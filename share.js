@@ -183,7 +183,7 @@ function showDevices(list) {
     const icon = make('span', 'icon');
     icon.innerHTML = /iPhone|iPad|Android/.test(device.kind) ? PHONE : LAPTOP;
     const who = make('span', 'who');
-    who.append(make('b', '', device.name), make('small', '', `${device.kind} · ${device.near ? 'Same network' : 'Over the internet'}`));
+    who.append(make('b', '', device.name), make('small', '', `${device.kind} · ${device.near ? 'Same network' : 'Joined by code'}`));
     row.append(icon, who, make('span', 'go', 'Send'));
     $('devices').append(row);
     if (device.id === focused) row.focus();
@@ -377,6 +377,15 @@ function gathered(pc) {
   })]);
 }
 
+// The first half of an IPv6 address. Devices on one Wi-Fi or hotspot share it, and
+// talk directly even when the browser lists these addresses as public ones.
+function ipv6Block(address) {
+  if (!address?.includes(':')) return null;
+  const [head, tail] = address.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(group => parseInt(group, 16)).join(':');
+}
+
 function problem(error) {
   if (error.name === 'QuotaExceededError') return 'There is not enough free space on this device.';
   if (error.name === 'NotReadableError' || error.name === 'NotFoundError') return 'A file could not be read. It may have been moved or changed.';
@@ -481,19 +490,29 @@ class Transfer {
     } catch (e) { this.fail(e.message); }
   }
 
-  // Whether the bytes stay on the local network, read from the route in use.
+  // Whether the bytes stay on the local network, read from the route in use. The browser
+  // may move to a better route later, so this is read again while the transfer runs.
   async findRoute() {
-    let local = false;
+    if (this.ended) return;
     try {
       const stats = await this.pc.getStats();
-      const type = id => stats.get(id)?.candidateType;
-      stats.forEach(s => {
-        if (s.type !== 'candidate-pair' || s.state !== 'succeeded' || !(s.nominated || s.selected)) return;
-        local = type(s.localCandidateId) === 'host' && ['host', 'prflx'].includes(type(s.remoteCandidateId));
-      });
+      let pair = null;
+      stats.forEach(s => { if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId); });
+      if (!pair) stats.forEach(s => { if (s.type === 'candidate-pair' && (s.selected || (s.nominated && s.state === 'succeeded'))) pair = s; }); // Firefox
+      const mine = stats.get(pair?.localCandidateId), other = stats.get(pair?.remoteCandidateId);
+      if (mine && other) {
+        const direct = mine.candidateType === 'host' && ['host', 'prflx'].includes(other.candidateType);
+        const block = ipv6Block(mine.address);
+        const local = direct || (block !== null && block === ipv6Block(other.address));
+        this.route = local ? 'Local network' : this.device.near ? 'Same network' : 'Internet';
+        // For finding problems: shown when the mouse rests on the line. No addresses.
+        const version = mine.address ? (mine.address.includes(':') ? 'IPv6' : 'IPv4') : 'address hidden';
+        this.detail = `${mine.candidateType} to ${other.candidateType}, ${version}, answer in ${Math.round(pair.currentRoundTripTime * 1000)} ms`;
+      }
     } catch {}
-    this.route = local ? 'Local network' : this.device.near ? 'Same network' : 'Internet';
+    if (this.ended) return;
     this.draw();
+    setTimeout(() => this.findRoute(), 3000);
   }
 
   /* Messages from the other side, handled one after the other */
@@ -677,7 +696,7 @@ class Transfer {
       this.bar.style.width = `${total ? moved / total * 100 : 100}%`;
       words = [`${size(moved)} of ${size(total)}`, speed && `${size(speed)} every second`, speed && `${duration((total - moved) / speed)} left`, this.route];
     }
-    if (words) this.line.textContent = words.filter(Boolean).join(' · ');
+    if (words) { this.line.textContent = words.filter(Boolean).join(' · '); this.line.title = this.detail || ''; }
   }
   build() {
     const { state, sending, device, files, text, element } = this;
