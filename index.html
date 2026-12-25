@@ -78,6 +78,14 @@
   #joinForm { display:flex; gap:8px; align-items:end; margin-top:14px; padding-top:14px; border-top:1px solid var(--line); }
   #joinForm label { flex:1; }
   #joinForm .main { padding-block:11px; }
+  /* Scan: phones only. The camera view covers the page while it is open. */
+  #scan { display:none; align-items:center; gap:6px; padding:11px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--ink); font-weight:600; font-size:14px; }
+  #scan svg { width:20px; height:20px; margin-block:-1px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #scanner { position:fixed; inset:0; z-index:50; display:grid; place-items:center; align-content:center; gap:16px; padding:20px; background:rgba(0,0,0,.97); color:#fff; text-align:center; }
+  #scanner video { display:block; width:min(80vw,360px); aspect-ratio:1; object-fit:cover; border:2px solid rgba(255,255,255,.6); border-radius:16px; background:#000; }
+  #scanner p { margin:0; max-width:360px; font-size:15px; }
+  #scanner p.bad { color:#fca5a5; }
+  #scanner .plain { background:#1a1b1e; color:#fff; border-color:#4b4e56; }
 
   #activity { display:grid; gap:12px; }
   #activity:empty { display:none; }
@@ -98,7 +106,7 @@
     #code { font-size:28px; }
     #drop { min-height:96px; }
   }
-  @media (pointer:coarse) { .touch { display:inline; } .mouse { display:none; } }
+  @media (pointer:coarse) { .touch { display:inline; } .mouse { display:none; } #scan { display:inline-flex; } }
   @media (prefers-reduced-motion:reduce) { .bar div { transition:none; } }
 </style>
 </head>
@@ -143,6 +151,7 @@
       </div>
       <form id="joinForm">
         <label>Code shown on the other device<input id="joinCode" inputmode="numeric" autocomplete="off" maxlength="9" placeholder="123 456"></label>
+        <button type="button" id="scan"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Scan</button>
         <button class="main" id="join">Join</button>
       </form>
       <p class="note" id="joinNote" role="status"></p>
@@ -166,7 +175,12 @@
 
   <p class="wide note">Files go straight from device to device, encrypted, and are never stored on our server. Keep this page open on both until the transfer ends. If it says "Internet" during a transfer, mobile data may be used.</p>
 </main>
+<div id="scanner" role="dialog" aria-modal="true" aria-label="Scan a QR code" hidden>
+  <video id="scanVideo" playsinline muted></video>
+  <p id="scanNote" role="status"></p>
+  <button type="button" class="plain" id="scanClose">Cancel</button>
+</div>
 <script src="qrcode.js"></script>
-<script src="share.js?v=2"></script>
+<script src="share.js?v=4"></script>
 </body>
 </html>

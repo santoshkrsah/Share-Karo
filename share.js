@@ -9,7 +9,9 @@ const QUEUE = 1 * MB;      // most data waiting in the browser's send queue
 const WINDOW = 32 * MB;    // most data sent but not yet stored on the other side
 const MAX_TEXT = 10000;
 const MAX_FILES = 1000;
-const NO_ROUTE = 'The two devices could not reach each other. Put both on the same Wi-Fi and try again.';
+const TRIES = 3;           // connections the sender tries before giving up
+const NO_ROUTE = 'The two devices could not reach each other.';
+const NO_ROUTE_LAST = `The two devices could not reach each other, even after ${TRIES} tries. Some phone hotspots and office Wi-Fi networks block this. Try again, or use another Wi-Fi.`;
 
 const $ = id => document.getElementById(id);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -163,6 +165,107 @@ async function joinFromLink() {
   linkCode = null;
   if (/^\d{6}$/.test(code)) await join(code);
 }
+
+/* ---------- Scanning the other device's QR code (phones) ---------- */
+
+// The code in a scanned QR: our link with ?c=, or the 6 digits alone.
+function codeFrom(text) {
+  text = String(text).trim();
+  if (/^\d{3} ?\d{3}$/.test(text)) return text.replace(' ', '');
+  try {
+    const url = new URL(text);
+    const code = url.searchParams.get('c');
+    if (/share-karo/i.test(url.pathname) && /^\d{6}$/.test(code)) return code;
+  } catch {}
+  return null;
+}
+
+// Gives a function that reads a QR code from the video, or null. Android Chrome has a
+// reader built in; elsewhere, such as on iPhones, jsQR.js is loaded the first time.
+let reader = null;
+function qrReader() {
+  return reader ||= (async () => {
+    try {
+      if ((await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+        const detector = new BarcodeDetector({ formats: ['qr_code'] });
+        return async video => (await detector.detect(video))[0]?.rawValue;
+      }
+    } catch {}
+    if (!window.jsQR) await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'jsQR.js?v=1';
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.append(script);
+    });
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    return async video => {
+      const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      if (!canvas.width || !canvas.height) return null;
+      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      return jsQR(data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })?.data;
+    };
+  })().catch(error => { reader = null; throw error; });
+}
+
+let scanning = null; // { stream, timer } while the camera is on
+function scanNote(text, bad) { $('scanNote').textContent = text; $('scanNote').className = bad ? 'bad' : ''; }
+async function startScan() {
+  used();
+  $('scanner').hidden = false;
+  $('scanClose').focus();
+  scanNote('Point the camera at the QR code on the other device.');
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if ($('scanner').hidden) { stream.getTracks().forEach(track => track.stop()); return; }
+    scanning = { stream };
+    $('scanVideo').srcObject = stream;
+    await $('scanVideo').play();
+    const read = await qrReader();
+    if (scanning?.stream === stream) look(read);
+  } catch (e) {
+    if ($('scanner').hidden) return;
+    stopCamera();
+    scanNote(e.name === 'NotAllowedError' ? 'The camera is blocked for this page. Allow it in the browser settings, or type the code instead.'
+      : e.name === 'NotFoundError' ? 'No camera was found. Type the code instead.'
+      : 'The camera could not start. Type the code instead.', true);
+  }
+}
+async function look(read) {
+  const mine = scanning;
+  let text = null;
+  try { text = await read($('scanVideo')); } catch {}
+  if (!scanning || scanning !== mine) return;
+  const code = text && codeFrom(text);
+  if (code) { stopScan(); join(code); return; }
+  if (text) scanNote('This QR code is not from Share Karo. Scan the code shown in Share Karo on the other device.', true);
+  scanning.timer = setTimeout(() => look(read), 200);
+}
+function stopCamera() {
+  if (scanning) {
+    clearTimeout(scanning.timer);
+    scanning.stream.getTracks().forEach(track => track.stop());
+    scanning = null;
+  }
+  $('scanVideo').srcObject = null;
+}
+function stopScan() {
+  if ($('scanner').hidden) return;
+  stopCamera();
+  $('scanner').hidden = true;
+  $('scan').focus();
+}
+$('scan').onclick = () => {
+  if (navigator.mediaDevices?.getUserMedia) startScan();
+  else joinNote('This browser cannot use the camera here. Type the code instead.', true);
+};
+$('scanClose').onclick = stopScan;
+addEventListener('keydown', e => { if (e.key === 'Escape') stopScan(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) stopScan(); });
 
 /* ---------- Devices and what to send ---------- */
 
@@ -415,12 +518,12 @@ class Transfer {
   /* Connection */
 
   setUp() {
-    this.pc = new RTCPeerConnection({ iceServers: STUN });
-    this.pc.onconnectionstatechange = () => {
-      if (this.pc.connectionState === 'failed') this.fail(this.opened ? 'The connection broke.' : NO_ROUTE);
+    const pc = this.pc = new RTCPeerConnection({ iceServers: STUN });
+    pc.onconnectionstatechange = () => {
+      if (pc === this.pc && pc.connectionState === 'failed') this.fail(this.opened ? 'The connection broke.' : NO_ROUTE);
     };
+    if (!this.settling) connecting++;
     this.settling = true;
-    connecting++;
     pollSoon();
   }
   settled() {
@@ -459,22 +562,42 @@ class Transfer {
     this.files = files;
     this.text = text;
     this.total = files.reduce((sum, file) => sum + file.size, 0);
-    this.sid = random();
+    this.tries = 0;
     this.addCard();
+    this.connect();
+  }
+  // One try at a connection. A try that cannot get through is followed by a fresh one
+  // (see retry): a new try often finds a way the first did not, as a reload did before.
+  async connect() {
+    this.tries++;
+    this.sid = random();
+    this.answered = false;
+    this.draw();
     try {
       this.setUp();
+      const pc = this.pc;
       waiting.set(this.device.id + this.sid, this);
-      this.useChannel(this.pc.createDataChannel('share'));
-      await this.pc.setLocalDescription(await this.pc.createOffer());
-      await gathered(this.pc);
-      if (this.ended) return;
+      this.useChannel(pc.createDataChannel('share'));
+      await pc.setLocalDescription(await pc.createOffer());
+      await gathered(pc);
+      if (this.ended || pc !== this.pc) return;
       await this.signal('offer');
-      if (this.pc.signalingState === 'have-local-offer') this.deadline(70, `${this.device.name} did not answer. Keep Share Karo open and on the screen there.`);
+      if (!this.answered) this.deadline(70, `${this.device.name} did not answer. Keep Share Karo open and on the screen there.`);
     } catch (e) { this.fail(e.message); }
   }
+  retry() {
+    clearTimeout(this.limit);
+    waiting.delete(this.device.id + this.sid);
+    const { channel, pc } = this;
+    if (channel) channel.onopen = channel.onclose = channel.onmessage = null;
+    this.channel = null;
+    pc.close();
+    this.connect();
+  }
   async onAnswer(signal) {
-    if (this.ended || this.pc.signalingState !== 'have-local-offer') return;
-    this.deadline(25, NO_ROUTE);
+    if (this.ended || this.answered || this.pc.signalingState !== 'have-local-offer') return;
+    this.answered = true;
+    this.deadline(15, NO_ROUTE);
     try { await this.pc.setRemoteDescription({ type: 'answer', sdp: signal.sdp }); } catch { this.fail(NO_ROUTE); }
   }
   async answer(signal) {
@@ -506,8 +629,16 @@ class Transfer {
         const local = direct || (block !== null && block === ipv6Block(other.address));
         this.route = local ? 'Local network' : this.device.near ? 'Same network' : 'Internet';
         // For finding problems: shown when the mouse rests on the line. No addresses.
+        // "Local paths" are the ways inside the Wi-Fi that the browser tried.
         const version = mine.address ? (mine.address.includes(':') ? 'IPv6' : 'IPv4') : 'address hidden';
-        this.detail = `${mine.candidateType} to ${other.candidateType}, ${version}, answer in ${Math.round(pair.currentRoundTripTime * 1000)} ms`;
+        let tried = 0, worked = 0;
+        stats.forEach(s => {
+          if (s.type !== 'candidate-pair' || stats.get(s.localCandidateId)?.candidateType !== 'host') return;
+          if (!['host', 'prflx'].includes(stats.get(s.remoteCandidateId)?.candidateType)) return;
+          tried++;
+          if (s.state === 'succeeded') worked++;
+        });
+        this.detail = `${mine.candidateType} to ${other.candidateType}, ${version}, answer in ${Math.round(pair.currentRoundTripTime * 1000)} ms, local paths ${worked} of ${tried} worked${this.tries > 1 ? `, try ${this.tries}` : ''}`;
       }
     } catch {}
     if (this.ended) return;
@@ -656,6 +787,10 @@ class Transfer {
   }
   fail(reason, tell) {
     if (this.ended) return;
+    if (reason === NO_ROUTE && this.sending) {
+      if (this.tries < TRIES) return this.retry();
+      reason = NO_ROUTE_LAST;
+    }
     if (tell) this.tell({ t: 'cancel' });
     this.reason = reason;
     this.end('failed', tell ? 500 : 0);
@@ -687,7 +822,7 @@ class Transfer {
     if (this.drawn !== this.state) { this.drawn = this.state; this.build(); }
     const { state, moved, total } = this;
     let words = null;
-    if (state === 'connecting') words = ['Connecting…'];
+    if (state === 'connecting') words = [this.tries > 1 ? `Connecting, try ${this.tries} of ${TRIES}…` : 'Connecting…'];
     if (state === 'asking' && this.sending) words = ['Waiting for them to accept…', this.route];
     if (state === 'done' && !this.text) words = [`${size(total)} in ${duration(this.took)}`, this.route];
     if (state === 'moving') {

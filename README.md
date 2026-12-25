@@ -43,6 +43,7 @@ With made-up devices and files.
 | `share.js` | Devices, transfers and saving |
 | `api.php` | Device list and connection messages (PHP 8, MySQL) |
 | `qrcode.js` | Draws the QR code |
+| `jsQR.js` | Reads a QR code with the phone camera, on browsers without their own reader (loaded only then) |
 
 `api.php` reads the database details from `../link-shortener/config.php`, which is not
 in git, and creates its four `share_` tables on first use.
@@ -52,3 +53,4 @@ in git, and creates its four `share_` tables on first use.
 - Inspired by [LocalSend](https://github.com/localsend/localsend) (Apache-2.0). No
   LocalSend code is used, and the two do not talk to each other.
 - QR codes: qrcode-generator by Kazuhiko Arase (MIT), see `LICENSE-qrcode.txt`.
+- QR scanning: jsQR 1.4.0 by Cosmo Wolfe (Apache-2.0), unchanged, see `LICENSE-jsqr.txt`.
