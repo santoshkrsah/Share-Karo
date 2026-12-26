@@ -201,7 +201,7 @@ function qrReader() {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
     return async video => {
-      const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+      const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
       canvas.width = Math.round(video.videoWidth * scale);
       canvas.height = Math.round(video.videoHeight * scale);
       if (!canvas.width || !canvas.height) return null;
@@ -218,13 +218,15 @@ async function startScan() {
   used();
   $('scanner').hidden = false;
   $('scanClose').focus();
-  scanNote('Point the camera at the QR code on the other device.');
+  scanNote('Point the camera at the QR code on the other device. Tap the picture to focus.');
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    // HD, so that the code can be read from further away, where the camera focuses better.
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
     if ($('scanner').hidden) { stream.getTracks().forEach(track => track.stop()); return; }
     scanning = { stream };
     $('scanVideo').srcObject = stream;
     await $('scanVideo').play();
+    steer('continuous');
     const read = await qrReader();
     if (scanning?.stream === stream) look(read);
   } catch (e) {
@@ -245,9 +247,44 @@ async function look(read) {
   if (text) scanNote('This QR code is not from Share Karo. Scan the code shown in Share Karo on the other device.', true);
   scanning.timer = setTimeout(() => look(read), 200);
 }
+// Focus. Android Chrome lets a page choose how and where the camera focuses; iPhones
+// focus by themselves and ignore this. `point` is from 0 to 1 across the picture.
+async function steer(mode, point) {
+  const track = scanning?.stream.getVideoTracks()[0];
+  if (!track?.getCapabilities) return;
+  const want = {};
+  if (track.getCapabilities().focusMode?.includes(mode)) want.focusMode = mode;
+  if (point && navigator.mediaDevices.getSupportedConstraints().pointsOfInterest) want.pointsOfInterest = [point];
+  if (Object.keys(want).length) try { await track.applyConstraints({ advanced: [want] }); } catch {}
+}
+// A tap on the picture focuses there once, then the camera goes back to focusing by itself.
+function tapToFocus(e) {
+  if (!scanning) return;
+  const video = $('scanVideo'), box = video.getBoundingClientRect();
+  // The picture fills a square (object-fit: cover), so part of it is cut off at the sides.
+  const scale = Math.max(box.width / video.videoWidth, box.height / video.videoHeight) || 1;
+  const shownWidth = video.videoWidth * scale, shownHeight = video.videoHeight * scale;
+  const clamp = n => Math.min(1, Math.max(0, n));
+  const point = {
+    x: clamp((e.clientX - box.left + (shownWidth - box.width) / 2) / shownWidth),
+    y: clamp((e.clientY - box.top + (shownHeight - box.height) / 2) / shownHeight),
+  };
+  const ring = $('focusRing');
+  ring.style.left = `${e.clientX - box.left}px`;
+  ring.style.top = `${e.clientY - box.top}px`;
+  ring.classList.remove('on');
+  void ring.offsetWidth; // restarts the animation
+  ring.classList.add('on');
+  steer('single-shot', point);
+  clearTimeout(scanning.refocus);
+  scanning.refocus = setTimeout(() => steer('continuous', point), 2500);
+}
+$('scanVideo').addEventListener('click', tapToFocus);
+
 function stopCamera() {
   if (scanning) {
     clearTimeout(scanning.timer);
+    clearTimeout(scanning.refocus);
     scanning.stream.getTracks().forEach(track => track.stop());
     scanning = null;
   }
@@ -797,7 +834,18 @@ class Transfer {
     this.disk?.abort();
   }
   async download() {
-    for (const link of this.element.querySelectorAll('a[download]')) { link.click(); await wait(400); }
+    // From the list, not the card: the card shows only some of the files. Stops when closed.
+    for (const file of this.saved) {
+      if (this.closed) return;
+      if (!file.url) continue;
+      const link = make('a');
+      link.href = file.url;
+      link.download = file.name;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      await wait(400);
+    }
   }
   sample() {
     const now = performance.now();
@@ -877,10 +925,21 @@ class Transfer {
       }
     }
     if (state === 'done' && this.saved) {
-      for (const file of this.saved) {
+      const row = file => {
         const link = file.url ? make('a', '', 'Save again') : make('small', '', 'Saved where you chose');
         if (file.url) { link.href = file.url; link.download = file.name; }
-        list.append(nameRow(file.name, link));
+        return nameRow(file.name, link);
+      };
+      // Many files: the first 5, and the rest only when asked for, so the card stays short.
+      list.append(...this.saved.slice(0, 5).map(row));
+      if (this.saved.length > 5) {
+        const more = make('li', 'more', `and ${this.saved.length - 5} more`);
+        more.append(button('Show all', 'show', () => {
+          const rest = this.saved.slice(5).map(row);
+          more.replaceWith(...rest);
+          rest[0].querySelector('a')?.focus();
+        }));
+        list.append(more);
       }
       element.append(list);
     }
@@ -892,6 +951,7 @@ class Transfer {
       }));
     }
     if (this.ended) buttons.append(button('Close', 'plain', () => {
+      this.closed = true;
       element.remove();
       for (const file of this.saved || []) if (file.url) URL.revokeObjectURL(file.url);
     }));

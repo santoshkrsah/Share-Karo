@@ -55,6 +55,7 @@
   .files .name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .files small, .files .more { color:var(--muted); font-size:13px; white-space:nowrap; }
   .files a { color:var(--accent); font-size:13px; white-space:nowrap; }
+  .files .show { margin-left:8px; padding:4px 2px; border:0; background:none; color:var(--accent); font-size:13px; text-decoration:underline; }
   .x { width:32px; height:32px; border:0; border-radius:8px; background:none; color:var(--muted); }
   .x:hover { background:var(--bg); color:var(--ink); }
 
@@ -83,6 +84,10 @@
   #scan svg { width:20px; height:20px; margin-block:-1px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
   #scanner { position:fixed; inset:0; z-index:50; display:grid; place-items:center; align-content:center; gap:16px; padding:20px; background:rgba(0,0,0,.97); color:#fff; text-align:center; }
   #scanner video { display:block; width:min(80vw,360px); aspect-ratio:1; object-fit:cover; border:2px solid rgba(255,255,255,.6); border-radius:16px; background:#000; }
+  #scanner .view { position:relative; }
+  #focusRing { position:absolute; width:64px; height:64px; margin:-32px 0 0 -32px; border:2px solid #fff; border-radius:50%; opacity:0; pointer-events:none; }
+  #focusRing.on { animation:focus-ring .9s ease-out; }
+  @keyframes focus-ring { 0% { transform:scale(1.4); opacity:1; } 40% { transform:scale(1); opacity:1; } 100% { transform:scale(1); opacity:0; } }
   #scanner p { margin:0; max-width:360px; font-size:15px; }
   #scanner p.bad { color:#fca5a5; }
   #scanner .plain { background:#1a1b1e; color:#fff; border-color:#4b4e56; }
@@ -107,7 +112,8 @@
     #drop { min-height:96px; }
   }
   @media (pointer:coarse) { .touch { display:inline; } .mouse { display:none; } #scan { display:inline-flex; } }
-  @media (prefers-reduced-motion:reduce) { .bar div { transition:none; } }
+  @keyframes focus-fade { from { opacity:1; } to { opacity:0; } }
+  @media (prefers-reduced-motion:reduce) { .bar div { transition:none; } #focusRing.on { animation-name:focus-fade; } }
 </style>
 </head>
 <body>
@@ -176,11 +182,11 @@
   <p class="wide note">Files go straight from device to device, encrypted, and are never stored on our server. Keep this page open on both until the transfer ends. If it says "Internet" during a transfer, mobile data may be used.</p>
 </main>
 <div id="scanner" role="dialog" aria-modal="true" aria-label="Scan a QR code" hidden>
-  <video id="scanVideo" playsinline muted></video>
+  <div class="view"><video id="scanVideo" playsinline muted></video><span id="focusRing" aria-hidden="true"></span></div>
   <p id="scanNote" role="status"></p>
   <button type="button" class="plain" id="scanClose">Cancel</button>
 </div>
 <script src="qrcode.js"></script>
-<script src="share.js?v=4"></script>
+<script src="share.js?v=6"></script>
 </body>
 </html>
