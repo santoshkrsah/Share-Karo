@@ -14,6 +14,10 @@ const NO_ROUTE = 'The two devices could not reach each other.';
 const NO_ROUTE_LAST = `The two devices could not reach each other, even after ${TRIES} tries. Some phone hotspots and office Wi-Fi networks block this. Try again, or use another Wi-Fi.`;
 
 const $ = id => document.getElementById(id);
+// A phone stops a page in the background (another app, a locked screen) within seconds, and a
+// transfer with it. A break up to AWAY_GRACE ms after the page was back is put down to that too.
+const AWAY_GRACE = 30000;
+const BROKE = 'The connection broke.', LEFT = 'The other device left.';
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 function make(tag, cls = '', text = '') {
   const el = document.createElement(tag);
@@ -557,7 +561,7 @@ class Transfer {
   setUp() {
     const pc = this.pc = new RTCPeerConnection({ iceServers: STUN });
     pc.onconnectionstatechange = () => {
-      if (pc === this.pc && pc.connectionState === 'failed') this.fail(this.opened ? 'The connection broke.' : NO_ROUTE);
+      if (pc === this.pc && pc.connectionState === 'failed') this.fail(this.opened ? BROKE : NO_ROUTE);
     };
     if (!this.settling) connecting++;
     this.settling = true;
@@ -572,7 +576,7 @@ class Transfer {
     channel.binaryType = 'arraybuffer';
     channel.bufferedAmountLowThreshold = QUEUE / 4;
     channel.onbufferedamountlow = () => this.wake();
-    channel.onclose = () => this.queue.then(() => this.fail('The other device left.'));
+    channel.onclose = () => this.queue.then(() => this.fail(LEFT));
     channel.onmessage = e => {
       this.queue = this.queue.then(() => this.receive(e.data)).catch(error => this.fail(problem(error), true));
     };
@@ -689,6 +693,8 @@ class Transfer {
     if (this.ended) return;
     if (typeof data !== 'string') return this.save(data);
     const m = JSON.parse(data);
+    // The other page went to the background, or came back (older pages ignore these)
+    if (m.t === 'away' || m.t === 'back') { this.other = { away: m.t === 'away', at: performance.now() }; return; }
     if (m.t === 'cancel') this.fail(`${this.device.name} stopped it.`);
     else if (this.sending) this.senderHears(m);
     else await this.receiverHears(m);
@@ -824,6 +830,12 @@ class Transfer {
   }
   fail(reason, tell) {
     if (this.ended) return;
+    if ([BROKE, LEFT, NO_ROUTE].includes(reason)) {
+      const recent = side => side && (side.away || performance.now() - side.at < AWAY_GRACE);
+      const again = this.sending ? 'then send again' : `then ask ${this.device.name} to send again`;
+      if (recent(this.mine)) reason = `This page went to the background or the screen was locked, so the transfer stopped. Keep this page open until it finishes, ${again}.`;
+      else if (recent(this.other)) reason = `${this.device.name} left the page or locked the screen, so the transfer stopped. Keep the page open on both devices, ${again}.`;
+    }
     if (reason === NO_ROUTE && this.sending) {
       if (this.tries < TRIES) return this.retry();
       reason = NO_ROUTE_LAST;
@@ -909,6 +921,7 @@ class Transfer {
       element.append(track);
     }
     if (!asked) element.append(this.line);
+    if (state === 'moving' && phone) element.append(make('p', 'note keep', 'Keep this page open until it finishes: locking the screen or switching apps stops it.'));
     if (state === 'done' && text && !sending) {
       const box = make('pre', '', text);
       element.append(box);
@@ -959,6 +972,20 @@ class Transfer {
     element.append(buttons);
   }
 }
+
+// On a phone (touch screen) a page in the background is stopped soon; a computer keeps it going.
+const phone = matchMedia('(pointer: coarse)').matches;
+
+// Tells the other side when this page goes to the background or comes back, so a transfer that
+// breaks can say why on both devices. The browser also drops the screen lock while hidden.
+document.addEventListener('visibilitychange', () => {
+  for (const t of transfers) {
+    if (t.ended) continue;
+    t.mine = { away: document.hidden, at: performance.now() };
+    t.tell({ t: document.hidden ? 'away' : 'back' });
+  }
+  if (!document.hidden) keepAwake();
+});
 
 // Keeps a phone's screen on while files move: a sleeping phone stops the transfer.
 let lock = null;
