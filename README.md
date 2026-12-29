@@ -1,5 +1,7 @@
 # Share Karo
 
+**Live (test site):** <https://tools.infy.click/Share-Karo/>
+
 Send files and text straight from one device to another, in the browser. No app and
 no sign-in. Part of [Jugaad Box](https://github.com/santoshkrsah/Jugaad-Box).
 
