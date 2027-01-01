@@ -204,35 +204,175 @@ function qrReader() {
     });
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
+    let middle = false;
     return async video => {
-      const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
-      canvas.width = Math.round(video.videoWidth * scale);
-      canvas.height = Math.round(video.videoHeight * scale);
-      if (!canvas.width || !canvas.height) return null;
-      context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const vw = video.videoWidth, vh = video.videoHeight;
+      if (!vw || !vh) return null;
+      // the whole picture made smaller, or (every other time) its middle at full size, where a far code is
+      middle = !middle;
+      const side = Math.min(vw, vh) * 0.55;
+      const [sx, sy, sw, sh] = middle ? [(vw - side) / 2, (vh - side) / 2, side, side] : [0, 0, vw, vh];
+      const scale = Math.min(1, 960 / Math.max(sw, sh));
+      canvas.width = Math.round(sw * scale);
+      canvas.height = Math.round(sh * scale);
+      context.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
       return jsQR(data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' })?.data;
     };
   })().catch(error => { reader = null; throw error; });
 }
 
-let scanning = null; // { stream, timer } while the camera is on
+let scanning = null; // { stream, timer, cams, cam } while the camera is on
+// Phones have several back cameras (main, ultra wide for close up, zoom). iPhones also offer one
+// that switches between them by itself ("Back Triple Camera" or "Back Dual Wide Camera"), as the
+// phone's own camera app does: that one is chosen first. A camera picked with Switch is remembered.
+const openCamera = id => navigator.mediaDevices.getUserMedia({ audio: false,
+  video: { ...(id ? { deviceId: { exact: id } } : { facingMode: 'environment' }), width: { ideal: 1920 }, height: { ideal: 1080 } } });
+async function backCameras() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+  const back = all.filter(d => !/front|user|facetime|selfie/i.test(d.label));
+  return back.length ? back : all;
+}
+function lensName(label, i) {
+  if (/triple|dual/i.test(label)) return 'Auto';
+  if (/ultra ?wide/i.test(label)) return 'Close up';
+  if (/tele/i.test(label)) return 'Zoom lens';
+  if (/^back camera$/i.test(label)) return 'Main';
+  return `Camera ${i + 1}`;
+}
+function showCamTools() {
+  const track = scanning?.stream.getVideoTracks()[0];
+  if (!track) return;
+  const { cams, cam } = scanning;
+  $('camSwitch').hidden = cams.length < 2;
+  $('camName').textContent = `Camera: ${lensName(cams[cam]?.label || '', cam)}`;
+  // zoom, where the browser lets a page zoom (Android Chrome)
+  const now = track.getSettings?.().zoom || 1, levels = zoomLevels(track);
+  $('zoomBtns').hidden = levels.length < 2;
+  $('zoomBtns').innerHTML = levels.map(z => `<button type="button" class="plain" data-zoom="${z}" aria-pressed="${Math.abs(z - now) < 0.25}">${z}×</button>`).join('');
+  $('camTools').hidden = $('camSwitch').hidden && $('zoomBtns').hidden;
+}
+async function useCamera(i) {
+  const mine = scanning, cam = mine.cams[i];
+  mine.switching = true;
+  try {
+    mine.stream.getTracks().forEach(track => track.stop());
+    const stream = await openCamera(cam.deviceId);
+    if (scanning !== mine) { stream.getTracks().forEach(track => track.stop()); return; }
+    Object.assign(mine, { stream, cam: i });
+    $('scanVideo').srcObject = stream;
+    await $('scanVideo').play();
+    steer('continuous');
+    showCamTools();
+  } finally { mine.switching = false; }
+}
+
+/* Switching by itself, as the phone's camera app does. Android browsers show each lens as its own
+   camera and do not say which is which, so the page compares them: when no code is read within a
+   few seconds, it looks through every back camera once and stays on the one with the sharpest
+   picture; then it zooms 2x, then 4x, then back. When that lens later gets much less sharp (the phone
+   moved nearer or further), it looks through the cameras again. Reading goes on the whole time, so
+   the first camera that reads the code wins. Pressing Camera or a zoom button hands the choice to
+   the person. iPhones' Auto camera changes lens by itself, so there only the zoom part runs. */
+const SETTLE = 2500;        // ms a new lens or zoom gets to focus before it is judged
+const FOCUSING = 1000;      // the first ms of a lens are not measured (still focusing)
+const sharpCanvas = Object.assign(document.createElement('canvas'), { width: 160, height: 160 });
+function sharpness(video) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return 0;
+  const side = Math.min(vw, vh) * 0.4, g = sharpCanvas.getContext('2d', { willReadFrequently: true });
+  g.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, 160, 160);
+  const d = g.getImageData(0, 0, 160, 160).data, grey = new Float32Array(160 * 160);
+  for (let i = 0; i < grey.length; i++) grey[i] = 0.3 * d[i * 4] + 0.59 * d[i * 4 + 1] + 0.11 * d[i * 4 + 2];
+  let sum = 0, sq = 0, n = 0;
+  for (let y = 1; y < 159; y++) for (let x = 1; x < 159; x++) {
+    const c = y * 160 + x, l = 4 * grey[c] - grey[c - 1] - grey[c + 1] - grey[c - 160] - grey[c + 160];
+    sum += l; sq += l * l; n++;
+  }
+  return sq / n - (sum / n) ** 2;
+}
+function zoomLevels(track) {
+  const range = track?.getCapabilities?.().zoom;
+  return range && range.max >= 1.5 ? [...new Set([Math.max(1, range.min), 2, 4].filter(z => z >= range.min && z <= range.max))] : [];
+}
+function hunt() {
+  const sc = scanning;
+  if (!sc || sc.manual || sc.switching) return;
+  const now = performance.now(), track = sc.stream.getVideoTracks()[0];
+  const levels = zoomLevels(track), z = track.getSettings?.().zoom || 1, step = levels.findIndex(l => Math.abs(l - z) < 0.25);
+  // a: since = when this lens or zoom began; sharp = sharpest picture of each camera in this round;
+  // todo = cameras still to look at; kept = sharpness of the chosen camera when chosen
+  const a = sc.auto ||= { since: now, sharp: {}, todo: null, kept: null };
+  // lenses are compared without zoom
+  if (now - a.since > FOCUSING && step <= 0) a.sharp[sc.cam] = Math.max(a.sharp[sc.cam] || 0, sharpness($('scanVideo')));
+  if (now - a.since < SETTLE) return;
+  const lenses = sc.cams.length > 1 && !/triple|dual/i.test(sc.cams[sc.cam]?.label || '');
+  const go = i => { a.since = now; useCamera(i).catch(() => {}); };
+  if (lenses && !a.todo && step <= 0 && (a.kept == null || a.sharp[sc.cam] < a.kept * 0.5)) {
+    // start a round: look at every other back camera
+    const here = a.sharp[sc.cam] || 0;
+    a.sharp = { [sc.cam]: here };
+    a.todo = sc.cams.map((c, i) => i).filter(i => i !== sc.cam);
+  }
+  if (a.todo) {
+    if (a.todo.length) return go(a.todo.shift());
+    // round over: go to the sharpest camera, unless this one is nearly as sharp (a switch costs a second or two)
+    let best = +Object.entries(a.sharp).sort((x, y) => y[1] - x[1])[0][0];
+    if ((a.sharp[sc.cam] || 0) >= a.sharp[best] * 0.8) best = sc.cam;
+    a.todo = null; a.kept = a.sharp[best];
+    if (best !== sc.cam) return go(best);
+  }
+  // the lens is settled: measure it afresh from now on, and try the next zoom step
+  a.since = now;
+  a.sharp[sc.cam] = 0;
+  if (levels.length > 1) track.applyConstraints({ advanced: [{ zoom: levels[(step + 1) % levels.length] }] }).then(showCamTools, () => {});
+}
+$('camSwitch').onclick = async () => {
+  if (!scanning || scanning.cams.length < 2) return;
+  scanning.manual = true;
+  const i = (scanning.cam + 1) % scanning.cams.length;
+  try { await useCamera(i); try { localStorage.setItem('scan-camera', scanning.cams[i].label); } catch {} }
+  catch { scanNote('That camera could not start. Switch again, or type the code.', true); }
+};
+$('zoomBtns').onclick = async e => {
+  const b = e.target.closest('button'), track = scanning?.stream.getVideoTracks()[0];
+  if (!b || !track) return;
+  scanning.manual = true;
+  try { await track.applyConstraints({ advanced: [{ zoom: +b.dataset.zoom }] }); } catch {}
+  showCamTools();
+};
 function scanNote(text, bad) { $('scanNote').textContent = text; $('scanNote').className = bad ? 'bad' : ''; }
 async function startScan() {
   used();
   $('scanner').hidden = false;
   $('scanClose').focus();
-  scanNote('Point the camera at the QR code on the other device. Tap the picture to focus.');
+  $('camTools').hidden = true;
+  scanNote('Point the camera at the QR code on the other device, about a hand away. Tap the picture to focus.');
   try {
     // HD, so that the code can be read from further away, where the camera focuses better.
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    let stream = await openCamera();
     if ($('scanner').hidden) { stream.getTracks().forEach(track => track.stop()); return; }
-    scanning = { stream };
+    // the names of the cameras are known only now that the camera is allowed
+    let cams = [];
+    try { cams = await backCameras(); } catch {}
+    const open = stream.getVideoTracks()[0].getSettings?.().deviceId;
+    let saved = null; try { saved = localStorage.getItem('scan-camera'); } catch {}
+    const best = cams.find(c => c.label && c.label === saved) || cams.find(c => /triple|dual wide/i.test(c.label)) || cams.find(c => /dual/i.test(c.label));
+    if (best && best.deviceId !== open) {
+      try { const other = await openCamera(best.deviceId); stream.getTracks().forEach(track => track.stop()); stream = other; } catch {}
+    }
+    if ($('scanner').hidden) { stream.getTracks().forEach(track => track.stop()); return; }
+    const now = stream.getVideoTracks()[0].getSettings?.().deviceId;
+    scanning = { stream, cams, cam: Math.max(0, cams.findIndex(c => c.deviceId === now)) };
+    const mine = scanning;
+    mine.hunter = setInterval(hunt, 700);
     $('scanVideo').srcObject = stream;
     await $('scanVideo').play();
     steer('continuous');
+    showCamTools();
+    if (!$('camTools').hidden) scanNote('Point the camera at the QR code on the other device, about a hand away. Tap the picture to focus. If the code is not read, the camera tries another lens and zoom by itself.');
     const read = await qrReader();
-    if (scanning?.stream === stream) look(read);
+    if (scanning === mine) look(read);
   } catch (e) {
     if ($('scanner').hidden) return;
     stopCamera();
@@ -247,7 +387,11 @@ async function look(read) {
   try { text = await read($('scanVideo')); } catch {}
   if (!scanning || scanning !== mine) return;
   const code = text && codeFrom(text);
-  if (code) { stopScan(); join(code); return; }
+  if (code) {
+    const lens = scanning.cams[scanning.cam]?.label;
+    if (lens && scanning.cams.length > 1) try { localStorage.setItem('scan-camera', lens); } catch {}
+    stopScan(); join(code); return;
+  }
   if (text) scanNote('This QR code is not from Share Karo. Scan the code shown in Share Karo on the other device.', true);
   scanning.timer = setTimeout(() => look(read), 200);
 }
@@ -289,10 +433,12 @@ function stopCamera() {
   if (scanning) {
     clearTimeout(scanning.timer);
     clearTimeout(scanning.refocus);
+    clearInterval(scanning.hunter);
     scanning.stream.getTracks().forEach(track => track.stop());
     scanning = null;
   }
   $('scanVideo').srcObject = null;
+  $('camTools').hidden = true;
 }
 function stopScan() {
   if ($('scanner').hidden) return;

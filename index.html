@@ -101,6 +101,13 @@
   #scanner p { margin:0; max-width:360px; font-size:15px; }
   #scanner p.bad { color:#fca5a5; }
   #scanner .plain { background:#1a1b1e; color:#fff; border-color:#4b4e56; }
+  #camTools { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:8px; max-width:360px; }
+  #camTools[hidden], #camTools [hidden] { display:none; }
+  #camSwitch { display:inline-flex; align-items:center; gap:6px; }
+  #camSwitch svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  #zoomBtns { display:flex; gap:6px; }
+  #zoomBtns button { min-width:48px; padding:8px 10px; border-radius:999px; }
+  #zoomBtns button[aria-pressed="true"] { background:#fff; color:#000; border-color:#fff; }
 
   #activity { display:grid; gap:12px; }
   #activity:empty { display:none; }
@@ -193,10 +200,14 @@
 </main>
 <div id="scanner" role="dialog" aria-modal="true" aria-label="Scan a QR code" hidden>
   <div class="view"><video id="scanVideo" playsinline muted></video><span id="focusRing" aria-hidden="true"></span></div>
+  <div id="camTools" hidden>
+    <button type="button" class="plain" id="camSwitch" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 4v4h-4M20 15a8 8 0 0 1-14 3l-2-2M4 20v-4h4"/></svg><span id="camName">Switch camera</span></button>
+    <div id="zoomBtns" role="group" aria-label="Zoom" hidden></div>
+  </div>
   <p id="scanNote" role="status"></p>
   <button type="button" class="plain" id="scanClose">Cancel</button>
 </div>
 <script src="qrcode.js"></script>
-<script src="share.js?v=7"></script>
+<script src="share.js?v=8"></script>
 </body>
 </html>
